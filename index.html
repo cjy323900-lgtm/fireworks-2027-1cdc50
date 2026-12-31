@@ -11,7 +11,7 @@ html,body{height:100%;overflow:hidden;margin:0;background:#040622;color:#ffefcf}
 body{font:14px system-ui,sans-serif;touch-action:manipulation}
 canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
 nav{position:fixed;bottom:calc(env(safe-area-inset-bottom) + 16px);right:max(16px,env(safe-area-inset-right));display:flex;gap:10px;align-items:center}
-button{cursor:pointer;display:flex;align-items:center;justify-content:center;gap:7px;font:12px system-ui,sans-serif;color:#fff0d9;letter-spacing:1px;background:#040823a6;border:1px solid #ffeac855;backdrop-filter:blur(8px);border-radius:28px;height:38px;min-width:38px;padding:0 12px}
+button{cursor:pointer;display:flex;align-items:center;justify-content:center;gap:7px;font:12px system-ui,sans-serif;color:#fff0d9;letter-spacing:1px;background:#040823a6;border:1px solid #ffeac855;border-radius:28px;height:38px;min-width:38px;padding:0 12px}
 #reset{padding:0;font:24px Georgia,serif}
 button:hover,button:focus-visible,button[aria-pressed=true]{background:#423045ba;border-color:#ffd7a9}
 i{width:2px;height:7px;background:currentColor;display:block;border-radius:2px}
@@ -128,6 +128,16 @@ OTHER DEALINGS IN THE FONT SOFTWARE. -->
 const $=id=>document.getElementById(id),screenCanvas=$('sky'),g=screenCanvas.getContext('2d',{alpha:false})
 const {PI,sin,cos,min,max,floor,abs,sqrt,pow,exp,round}=Math,TAU=2*PI
 const sat=x=>max(0,min(1,x)),smooth=x=>(x=sat(x),x*x*(3-2*x)),mix=(a,b,u)=>a+(b-a)*u
+// Mobile renderer. The show clock never depends on the number of frames drawn.
+const lockedLite=/(?:[?&])lite=1(?:&|$)/.test(location.search)
+let grade=lockedLite?0:(innerWidth<800||navigator.maxTouchPoints?1:2)
+let budget,yearSurface,waterSurface,yearSparkles,yearInk=false
+const tuning=[
+ {F:278,w:392,h:368,cloud:10100,silk:4200,ratio:.144,fan:16,mini:6,dpr:1.43},
+ {F:424,w:592,h:560,cloud:23100,silk:10100,ratio:.315,fan:30,mini:3,dpr:1.95},
+ {F:520,w:728,h:688,cloud:33600,silk:14900,ratio:.47,fan:40,mini:3,dpr:2}
+]
+budget=tuning[grade]
 function random(seed){return ()=>((seed=seed*16807%2147483647)/2147483647)}
 function sheet(w,h){let c=document.createElement('canvas');c.width=round(w);c.height=round(h);return c.getContext('2d')}
 let W,H,S,L,D,B,Y,vertical,night,city,stars,base,time=0,extras=[],drips=[],lastDrop=0,started=false
@@ -385,14 +395,14 @@ function magicHour(t){
  // Bright dust follows a comet above the turrets, then drifts gently down.
  let k=(t+.25)%6.4;const avoid=x=>vertical?1:1-smooth((x-W*.535)/(.035*W))
  if(k<5.72){
- for(let j=0;j<1550;j++){
+ for(let j=0;j<1550;j+=grade?3:5){
  let [a,b,c,d,f]=riverDust[(j*37)&511],u=j/1550
  let age=k-u*3.86
  if(age<0||age>1.84)continue
  let X=x+s*((u-.5)*(vertical?820:720)+age*a*54)
  let Y=B-s*(160+292*(1-(u*2-1)**2)+sin(u*8)*7-40*age*age*d+b*age*34)
  let power=avoid(X)*(1-age/1.84)**2*(.32+.65*cos(6*t+f*46)**2)*sin(PI*u)**.32
- let r=s*(.83+2.24*c)
+ let r=s*(.83+2.24*c)*1.46
  g.globalAlpha=power;g.fillStyle=colors[f<.55?1:f>.82?3:9];g.fillRect(X,Y,r,r)
  if(c>.93){halo(X,Y,r*7,0,power);diamond(X,Y,r*2.3,power)}
  }
@@ -447,12 +457,15 @@ function water(t){
  g.globalCompositeOperation='source-over';g.globalAlpha=1
  g.drawImage(city,0,0,W,H);magicHour(t)
  let h=H-B
+ // Copy once instead of repeatedly sampling the active render target.
+ let ref=waterSurface.canvas
+ waterSurface.drawImage(screenCanvas,0,0,ref.width,ref.height)
  // Reflect actual fireworks and starlit skyline in moving strips.
  for(let j=1;j<h;){
- let size=.61+(j/h)*1.56,off=j/h,dy=B-(.239*off+.761*off**3)*B
+ let size=.91+(j/h)*1.86,off=j/h,dy=B-(.239*off+.761*off**3)*B
  let dx=(.078+off*.61)*(sin(j*1.83+t*3.3)*13+cos(j*.72-t*4)*8+sin(12*j+t)*17)*S/700
  g.globalAlpha=.96*(1-off*.65)*(.71+.23*cos(j*14.26+t*3.6))
- g.drawImage(screenCanvas,0,max(0,dy-1)*D,W*D,D*1.3,dx,B+j,W,size+.5)
+ g.drawImage(ref,0,max(0,dy-1)*ref.height/H,ref.width,1.25,dx,B+j,W,size+.5)
  j+=size
  }
  g.globalCompositeOperation='lighter'
@@ -478,25 +491,14 @@ function water(t){
 const peony=(()=>{
 const T=TAU,clip=sat,ease=smooth,field=sheet,R=random(1225),norm=()=>R()+R()+R()-1.5
 let S=1
-const F=760,B=1200,C=1000,ox=B/2,oy=135
-const particles=field(B,C),dim=field(B/3,334),soft=field(100,84)
-// Low-pass filtering before bloom stops single points aliasing into large flickering squares.
-const sm=dim.createImageData(400,334),ss=soft.createImageData(100,84)
-function average(src,dst,width,height,step){
- let small=dst.data,offset=0
- for(let y=0;y<=height-step;y+=step){
-  for(let x=0;x<width;x+=step){
-   let r=0,v=0,b=0
-   for(let j=0;j<step;j++){
-    let a=4*((y+j)*width+x)
-    for(let i=0;i<step;i++,a+=4){r+=src[a];v+=src[a+1];b+=src[a+2]}
-   }
-   small[offset++]=r/(step*step);small[offset++]=v/(step*step);small[offset++]=b/(step*step);small[offset++]=255
-  }
- }
+let F,B,C,ox,oy,particles,dim,haze,soft,img,p,buf32
+function surfaces(){
+ F=budget.F;B=budget.w;C=budget.h;ox=B/2;oy=round(F*.177)
+ particles=field(B,C);dim=field(B/2,C/2);haze=field(B/4,C/4);soft=field(B/8,C/8)
+ img=particles.createImageData(B,C);p=img.data;buf32=new Uint32Array(p.buffer)
 }
-let img=particles.createImageData(B,C),p=img.data
-const buf32=new Uint32Array(p.buffer)
+surfaces()
+const flaresByColour=new Map()
 function point(x,y,r,q,b){
  x=x*F+ox;y=y*F+oy
  if(x<0||x>=B-1||y<0||y>=C-1)return
@@ -508,8 +510,14 @@ function point(x,y,r,q,b){
 }
 function flare(x,y,r,alpha,col='#ff85ba',aspect=1){
  if(alpha<=.002||r<=0)return
- g.save();g.translate(x,y);g.scale(1,aspect);g.globalAlpha=clip(alpha)
- let a=g.createRadialGradient(0,0,0,0,0,r);a.addColorStop(0,col);a.addColorStop(.28,col+'7a');a.addColorStop(1,col+'00');g.fillStyle=a;g.fillRect(-r,-r,r*2,r*2);g.restore()
+ let tex=flaresByColour.get(col)
+ if(!tex){
+ let ctx=sheet(80,80),a=ctx.createRadialGradient(40,40,0,40,40,40)
+ a.addColorStop(0,col);a.addColorStop(.28,col+'7a');a.addColorStop(1,col+'00')
+ ctx.fillStyle=a;ctx.fillRect(0,0,80,80)
+ tex=ctx.canvas;flaresByColour.set(col,tex)
+ }
+ g.globalAlpha=clip(alpha);g.drawImage(tex,x-r,y-r*aspect,2*r,2*r*aspect)
 }
 function glint(x,y,r,a){
  if(a<.035)return
@@ -518,15 +526,18 @@ function glint(x,y,r,a){
  g.quadraticCurveTo(x,y+r*.061,x,y+r*1.24);g.quadraticCurveTo(x-r*.061,y,x-r,y);g.fill()
 }
 function drawBloom(alpha){
- particles.putImageData(img,0,0);average(p,sm,B,C,3);dim.putImageData(sm,0,0)
- average(sm.data,ss,400,334,4);soft.putImageData(ss,0,0)
- g.save();g.translate(-ox/F,-oy/F);g.globalCompositeOperation='lighter'
- for(let [ctx,intensity] of [[particles,1],[dim,.84],[soft,.88],[soft,.48]]){
-  g.globalAlpha=clip(alpha*intensity);g.drawImage(ctx.canvas,0,0,B/F,C/F)
- }
+ particles.putImageData(img,0,0)
+ // Exact 2x passes avoid per-pixel JS averaging and sparkle aliasing.
+ dim.drawImage(particles.canvas,0,0,B/2,C/2)
+ haze.drawImage(dim.canvas,0,0,B/4,C/4)
+ soft.drawImage(haze.canvas,0,0,B/8,C/8)
+ g.save();g.translate(-ox/F,-oy/F)
+ g.globalAlpha=alpha;g.drawImage(particles.canvas,0,0,B/F,C/F)
+ g.globalAlpha=.62;g.drawImage(dim.canvas,0,0,B/F,C/F)
+ g.globalAlpha=.45;g.drawImage(haze.canvas,0,0,B/F,C/F)
+ g.globalAlpha=.98;g.drawImage(soft.canvas,0,0,B/F,C/F)
  g.restore()
 }
-
 const snow=Array.from({length:1200},()=>[R(),R(),R(),R(),R()])
 function spiral(v){
  const a=3.35*T*v-PI/2,rad=(.16+.30*sin(PI*v))*(1-v**7)*ease(v*12)
@@ -556,7 +567,7 @@ function trace(t){
  g.restore()
 }
 
-const N=70500,STR=16,cloud=new Float32Array(N*STR)
+const N=33600,STR=16,cloud=new Float32Array(N*STR)
 const rays=[],tips=[],ground=[]
 // Concentric chrysanthemum shells, with an actual depth coordinate on each ray.
 for(let [band,count,size] of [[0,148,.498],[1,78,.338],[2,48,.193]]){
@@ -582,7 +593,7 @@ for(let i=0;i<N;i++){
  cloud.set([xt,yt,zt,lum,h,a,dr,q,R(),cos(a)*dr,sin(a)*dr,phase,u,hue,band,w],i*STR)
 }
 // A separate fine glitter pass lights up the full length of every filament.
-const silk=new Float32Array(31200*10)
+const silk=new Float32Array(14900*10)
 for(let i=0;i<silk.length;i+=10){
  let [x,y,z,b,hue,d,p,w]=rays[floor(R()*rays.length)],u=R()
  let e=.00063+.00154*u,bend=.133*u*(1-u)*(p-.5)
@@ -641,7 +652,7 @@ function cascade(t,pass,gain=1){
  g.lineWidth=.00128;g.stroke()
  }
  }
- let length=fan?226:148
+ let length=round((fan?226:148)*budget.ratio)
  let tail=min(age,fan?1.98:1.21),power=gain*(1-ease((age-life*.75)/1.06))
  if(power<.01)continue
  for(let j=0;j<length;j++){
@@ -652,7 +663,7 @@ function cascade(t,pass,gain=1){
  let x=dist*(vx+.068*bend*k)+breadth*p
  let y=.421+dist*vy+sag*k*k+.045*dt*dt*w+q*breadth
  let tw=sin(f+pulse+w*3*t)
- let lum=(.16+.84*r)*(.19+.65*tw*tw+2.8*tw**12)*(1-.75*u)
+ let lum=(.16+.84*r)*(.19+.65*tw*tw+2.8*tw*tw*tw*tw*tw*tw*tw*tw*tw*tw*tw*tw)*(1-.75*u)
  let a=power*lum*ease(k*4)*(fan?369:264)*(.45+.55*dist)
  point(x,y,a*red,a*green,a*blue)
  if(j===0){
@@ -680,9 +691,9 @@ function millefiori(t,pass){
  let theta=seed*T,ca=cos(theta),sa=sin(theta)
  for(let m=0;m<27;m++){
  let [vx,vy,h]=sparks[m],dx=(vx*ca-vy*sa)*size,dy=(vx*sa+vy*ca)*size
- for(let j=0;j<22;j++){
+ let count=round(22*budget.ratio);for(let j=0;j<count;j++){
  let [p,q,z,w,l,phi]=dust[(i*77+m*41+j)&2047]
- let s=(j+z)/22,dt=s*min(.58,age),k=age-dt
+ let s=(j+z)/count,dt=s*min(.58,age),k=age-dt
  let dist=(1-exp(-(3+1.7*h)*k))*(1-.205*s)
  let x=cx+dx*dist+.006*p*k,y=y0+dy*dist+.043*k*k+.007*q*k
  let glow=power*(.4+.83*w)*(.81+.47*sin(k*10+phi))*(1-.71*s)
@@ -717,7 +728,7 @@ const coil=Array.from({length:10340},()=>{
 })
 function coils(t){
  if(t<.84||t>3.95)return
- for(let i=0;i<coil.length;i++){
+ for(let i=0;i<coil.length*budget.ratio;i++){
  let [x,y,u,k,h,z,f]=coil[i],age=t-.84-u*1.95
  if(age<=0||age>1.06)continue
  let a=u*117-t*6+f*.26+(i%2?PI:0)
@@ -738,7 +749,7 @@ const fireflies=Array.from({length:6500},()=>[showR(),showR(),showR(),showR(),sh
 function risingSilk(t){
  if(t<3.91||t>7.79)return
  let progress=clip((t-4.08)/3.35)
- for(let i=0;i<fireflies.length;i++){
+ for(let i=0;i<fireflies.length*budget.ratio;i++){
  let [d,w,v,h,p]=fireflies[i]
  let u=progress*1.3-d*.555
  if(u<0||u>1)continue
@@ -767,13 +778,13 @@ function ignition(t,co,si){
  if(life<=0||life>=1.16)continue
  let alpha=ease(life*6)*(1-ease((life-.78)/.38))
  let xx=x*co-z*si,zz=x*si+z*co
- for(let j=0;j<44;j++){
+ let steps=round(44*budget.ratio);for(let j=0;j<steps;j++){
  let [d,w,v,h,ph]=fireflies[(j+floor(6250*k))%6500]
- let age=life-.215*j/44
+ let age=life-.215*j/steps
  if(age<=0)continue
  let r=1-(1-clip(age))**1.72
  let sx=xx*r+(w-.5)*.005,sy=.421+(y+.095*zz)*r+arc*r**3*(.54-.64*y)+(v-.5)*.005
- let a=alpha*(1-j/44)*(.24+d**2)*513
+ let a=alpha*(1-j/steps)*(.24+d**2)*513
  point(sx,sy,a,a*(.47+.37*w),a*(.314+.49*h))
  if(j===0&&k>.51){glint(sx,sy,.0085,alpha);flare(sx,sy,.017,alpha*.57,'#ffb558')}
  }
@@ -803,7 +814,7 @@ function render(t,xScreen,center,scale){
  for(let j=0;j<5;j++)for(let k=0;k<3;k++)rgb[j][k]=mix(baseColors[j][k],other[j][k],phase2)
  buf32.fill(0xff000000)
  if(time>=2.7){
- for(let i=0;i<cloud.length;i+=STR){
+ for(let i=0;i<budget.cloud*STR;i+=STR){
  let x0=cloud[i],y=cloud[i+1],z0=cloud[i+2],h=cloud[i+4],k=cloud[i+8],z=x0*si+z0*co,x=x0*co-z0*si
  let phase=cloud[i+11],u=cloud[i+12]
  // Re-use the delayed bottom-to-top build; offset grains along each firework trail.
@@ -817,14 +828,14 @@ function render(t,xScreen,center,scale){
  lum*=mix(.99*(1-back)**1.72+.012+sin(PI*form)*.60,1,form)
  }
  if(second>0){
- let fold=second**(1.14+.86*k),rot=cloud[i+5]+fold*4.2
+ let fold=second*(1-k+second*k),rot=cloud[i+5]+fold*4.2
  let corona=(.24+.067*h+.026*sin(6*rot+time*3))*sin(fold*PI*.79);x=x*(1-.953*fold)+cos(rot)*corona
  dy=mix(dy,.421,fold*.953)+sin(rot)*corona*.81
  lum*=1-.77*fold
  }
- lum*=(1-.56*phase2)*(1-.53*hold)*(1+.25*flareUp);let f=sin(time*(1.75+k*2.45)+h*92),twinkle=.72+.26*f+.34*f**8
+ lum*=(1-.56*phase2)*(1-.53*hold)*(1+.25*flareUp);let f=sin(time*(1.75+k*2.45)+h*92),twinkle=.72+.26*f+.34*f*f*f*f*f*f*f*f
  let diff=(sweep-u+.091*phase)*12
- let light=lum*twinkle*(1+1.58*diff*diff/(1+diff**4))*(.75+z*.92)*206
+ let light=lum*twinkle*(1+1.58*diff*diff/(1+diff*diff*diff*diff))*(.75+z*.92)*206
  let c=rgb[cloud[i+13]],cool=.35*min(1,u*u)*(h>.81?1:0)
  point(x,dy,light*(c[0]+cool),light*(c[1]+cool),light*(c[2]+cool))
  if(lum>1.59&&f>.58){
@@ -839,7 +850,7 @@ function render(t,xScreen,center,scale){
  if(time>4.49 && time<8.7){
  let rise=ease((time-4.49)/.58)*(1-ease((time-6.96)/.68))
  let front=clip(build+.08)
- for(let i=0;i<9300;i++){
+ for(let i=0;i<9300*budget.ratio;i++){
  let n=i*STR,ratio=cloud[n+4],a=cloud[n+5]+ratio*2.82-time*3.2
  let h=front*(.19+.81*ratio)
  let r=(.025+.169*sin(h*2.95))*(.3+cloud[n+6]*.77)
@@ -851,18 +862,18 @@ function render(t,xScreen,center,scale){
  // The ribbon pass now runs away from the centre on each of the individual rays.
  let pr=clip((time-7.91)/1.67)
  if(pr>0){
- for(let i=0;i<silk.length;i+=10){
+ for(let i=0;i<budget.silk*10;i+=10){
  let u=silk[i+3],w=silk[i+6],v=silk[i+7]
  if(u*.82+v*.18>pr)continue
  let x=silk[i]*co-silk[i+2]*si,z=silk[i]*si+silk[i+2]*co,y=silk[i+1]+z*.095
  let c=rgb[silk[i+4]]
- let diff=(u-sweep)*7,bright=1+1.87/(1+diff**4)
+ let diff=(u-sweep)*7,bright=1+1.87/(1+diff*diff*diff*diff)
  let a=(.03+u*.97)*(.33+w*.87)*(.78+.39*sin(u*57-time*4+v*8))*bright*152*(1-second)**2*(1-.57*phase2)
  let shrink=1-second*.919
  point(x*shrink,.421+(y-.421)*shrink,a*c[0],a*c[1],a*c[2])
  }
  }
- for(let [x,y,k,j] of ground){
+ for(let n=0;n<ground.length*budget.ratio;n++){let [x,y,k,j]=ground[n]
  let lum=(.28+j*.72)*(.56+.44*sin(k*20+time*1.52))*178*pool
  point(x,1.002+y*.104+.006*k,lum,lum*.66,lum*.52)
  }
@@ -889,7 +900,7 @@ function render(t,xScreen,center,scale){
  trace(time)
  g.restore()
 }
-return render
+render.reset=surfaces;return render
 })()
 // Smaller fireworks use only radiating trails. Each grain travels with a delayed tip.
 let reignite=1e7
@@ -936,18 +947,18 @@ function miniature(v,t,tap=false){
  let rot=delay*42.3,co=cos(rot),si=sin(rot)
  let fade=1-smooth((k-1.2)/1.59)
  halo(cx,cy,r*1.34,j,.43*fade);halo(cx,cy,r*.86,9,.95*exp(-k*6))
- for(let [dx,dy,h,z,w,a] of seeds){
+ if(fade<.03)return;for(let i=0;i<seeds.length;i+=budget.mini){let [dx,dy,h,z,w,a]=seeds[i]
  let u=sat((k-.036*a-h*(.26+.19*z))/(.79+z*.52))
  if(!u)continue
- let reach=1-pow(1-u,3),x=cx+r*(dx*co-dy*si)*reach*(1-.28*h),y=cy+r*((dy*co+dx*si)*reach*(1-.28*h)+(.135+.135*z)*(k-h*.36)**2)
+ let reach=1-(1-u)*(1-u)*(1-u),x=cx+r*(dx*co-dy*si)*reach*(1-.28*h),y=cy+r*((dy*co+dx*si)*reach*(1-.28*h)+(.135+.135*z)*(k-h*.36)**2)
  let brightness=fade*(.14+.87*w)*(.78+.22*cos(k*7+a*15))*(1-.68*h)
  if(!tap&&t>3){
  let dx=abs(x-W*(vertical?.5:.768))/L,dy=(y-Y)/L
  brightness*=1-.96*(1-smooth((dx-.402)/.12))*smooth((dy+.29)/.087)*(1-smooth((dy-.41)/.085))
  }
- let s=max(.54,S*.0025*(.27+w*.93))*(tap?1.27:1)
- g.globalAlpha=brightness;g.fillStyle=colors[z<.19?9:w>.914?1:j];g.fillRect(x,y,s,s)
- if(a>.927){halo(x,y,s*5.5,j,brightness*.76);if(h<.08&&z>.58)diamond(x,y,s*3,brightness)}
+ let s=max(.54,S*.0025*(.27+w*.93))*(tap?1.27:1)*sqrt(budget.mini*.88)
+ if(brightness<.03)continue;g.globalAlpha=brightness;g.fillStyle=colors[z<.19?9:w>.914?1:j];g.fillRect(x,y,s,s)
+ if(a>.866){halo(x,y,s*5.5,j,brightness*.76);if(h<.08&&z>.58)diamond(x,y,s*3,brightness)}
  }
 }
 // Symmetric launch stations on the waterfront. Each sequence runs on
@@ -962,9 +973,9 @@ function wheelFan(t,x,y,size,ink,bias=0){
  let speed=(1.1+.07*cos(x+m))
  let alpha=(1-smooth((k-.93)/1.35))*smooth(k*8)
  let step=sin(m*13.45+x)
- for(let j=0;j<139;j++){
+ if(alpha<.015)continue;for(let j=0;j<budget.fan;j++){
  let [a,b,c,d,f]=riverDust[(95*m+510+j)&511]
- let u=(j+f)/139,dt=min(.88,k)*u,age=(k-dt)*speed
+ let u=(j+f)/budget.fan,dt=min(.88,k)*u,age=(k-dt)*speed
  let v=1-exp(-age*2.05)
  let px=x+size*(v*(m*.122+bias+.023*step)+.066*a*age)
  let py=y-size*(h*v-.284*age*age-.122*c*dt*dt+.056*b*age)
@@ -974,7 +985,7 @@ function wheelFan(t,x,y,size,ink,bias=0){
  let dy=(py-Y)/L
  lum*=1-.939*(1-smooth((dx-.31)/.153))*(1-smooth((dy-.41)/.076))
  }
- let r=max(.5,S*.0026)*(.49+.77*c)
+ let r=max(.5,S*.0026)*(.49+.77*c)*sqrt(118/budget.fan)
  let col=m%2?ink:d>.73?1:0
  g.globalAlpha=lum;g.fillStyle=colors[col];g.fillRect(px,py,r,r)
  if(j===0){halo(px,py,S*.018,col,lum);diamond(px,py,.0058*S,lum)}
@@ -1068,13 +1079,36 @@ function year(t){
  g.save();g.globalCompositeOperation='lighter'
  let gain=smooth((t-2.68)/1.72),pulse=sin(t*1.82)
  halo(x0,y0,L*.67,0,.145*gain,.346)
- for(let [u,v,b,w,l,f,edge,sx,sy] of digits[2027]){
+ if(t>=4.9){
+ // The figure has settled. Reuse the individual gold grains; animate only the highlights.
+ if(!yearInk){
+ let ctx=yearSurface
+ ctx.globalCompositeOperation='lighter'
+ for(let [u,v,b,w,l,f,edge] of digits[2027]){
+ let x=sz*u,y=sz*v,size=sz*(.00167+w*.00316)*(1.03+.14*sin(f))
+ ctx.fillStyle=b+v*.72>.67?'#ff9327':b>.24?'#ffcb64':'#fffbe2'
+ ctx.globalAlpha=.59+b*.36;ctx.fillRect(x,y,size,size)
+ if(edge||w>.926){let r=size*4.82;ctx.globalAlpha*=.227;ctx.drawImage(sprites[9],x-r,y-r,2*r,2*r)}
+ }
+ yearInk=true
+ }
+ let img=yearSurface.canvas
+ g.globalAlpha=.954+.045*sin(t*1.6)
+ g.drawImage(img,x0-img.width/(2*D),y0-img.height/(2*D),img.width/D,img.height/D)
+ for(let [u,v,b,w,l,f] of yearSparkles){
+ let phase=.5+.5*sin(u*23+f+t*2.2)
+ if(phase<.68)continue
+ let z=(phase-.68)*3.125,x=x0+sz*u,y=y0+sz*v,r=sz*(.00167+w*.00316)
+ halo(x,y,r*9,0,.72*z);diamond(x,y,r*4.5,z)
+ }
+ }else for(let j=0;j<digits[2027].length;j+=grade?2:3){
+ let [u,v,b,w,l,f,edge,sx,sy]=digits[2027][j]
  let p=sat((t-2.2-l*.64)/(1.41+.61*w)),q=1-smooth(p)
  if(p===0)continue
  let flarePulse=.5+.5*sin(u*23+f+t*2.2)
  let source=(floor((u+.5)*4)-1.5)*.248,ring=sin(PI*p)*q*.41;let x=x0+sz*(mix(u,source,q)+.00109*sin(t*1.7+f)+sx*ring)
  let y=y0+sz*(v*(1-q)+.00117*cos(t*2.2+f)+sy*ring+.16*q*q)
- let size=sz*(.00167+w*.00316)*(.84+.35*flarePulse)
+ let size=sz*(.00167+w*.00316)*(.84+.35*flarePulse)*(grade?1.41:1.71)
  let a=sat(p*3.4)*(.565+b*.354)
  g.fillStyle=b+v*.72>.67?'#ff9327':b>.24?'#ffcb64':'#fffbe2'
  g.globalAlpha=a;g.fillRect(x,y,size,size)
@@ -1149,10 +1183,15 @@ function type(t){
  g.restore()
 }
 function resize(){
- W=innerWidth;H=innerHeight;D=min(max(devicePixelRatio||1,1.2),2.75,2350/max(W,H))
+ W=innerWidth;H=innerHeight;D=min(max(devicePixelRatio||1,1.15),budget.dpr,sqrt((grade?1460000:785000)/(W*H)))
  screenCanvas.width=round(W*D);screenCanvas.height=round(H*D);g.setTransform(D,0,0,D,0,0)
  vertical=W/H<1.05;S=min(H,W*1.19);B=H*(vertical?.904:.849)
  L=vertical?min(W*.781,H*.307):min(W*.399,H*.625);Y=H*(vertical?.519:.463)
+ waterSurface=sheet(min(570,W),min(680,H))
+ yearSurface=sheet(L*1.15*D,L*.53*D)
+ yearSurface.translate(yearSurface.canvas.width/2,yearSurface.canvas.height/2)
+ yearSurface.scale(D,D);yearInk=false
+ yearSparkles=digits[2027].filter(d=>d[4]>.98)
  scene()
 }
 function draw(t){
@@ -1161,7 +1200,40 @@ function draw(t){
  flames(act);water(t);type(t);touchBurst(t)
  g.globalAlpha=1;g.globalCompositeOperation='source-over'
 }
-function frame(t){draw(max(0,(t-base)*.001));requestAnimationFrame(frame)}
+let pendingResize=false,pendingDown=false,lastDraw=-1,miss=0,counted=0,workTime=0,stopped=0
+function frame(t){
+ requestAnimationFrame(frame)
+ if(document.hidden||t-lastDraw<12&&lastDraw>=0)return
+ if(pendingDown){
+  budget=tuning[--grade];peony.reset();pendingDown=false;pendingResize=true
+ }
+ if(pendingResize){resize();pendingResize=false}
+ let dt=t-lastDraw,start=performance.now()
+ draw(max(0,(t-base)*.001))
+ if(grade&&lastDraw>0&&dt<200){
+  counted++;workTime+=performance.now()-start
+  if(dt>37)miss++
+  if(counted>=25){
+   if(miss>=8||workTime/counted>20){
+    pendingDown=true
+   }
+   miss=counted=workTime=0
+  }
+ }
+ lastDraw=t
+}
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden){stopped=performance.now();lastDraw=-1}
+ else if(stopped){
+  if($('tune').paused)base+=performance.now()-stopped
+  stopped=0
+ }
+})
+let resizing
+function queueResize(){
+ clearTimeout(resizing)
+ resizing=setTimeout(()=>{if(innerWidth!==W||innerHeight!==H)pendingResize=true},155)
+}
 function replay(){
  extras=[];reignite=1e7;base=performance.now();time=0
  if(!$('tune').paused)$('tune').currentTime=0
@@ -1177,7 +1249,7 @@ function fire(x,y){
  let r=vertical?.189:.158
  let xx=max(.06,min(.94,x)),yy=max(.07,min(.745,y))
  extras.push([time,xx,yy,xx,yy,r,c])
- if(extras.length>5)extras.shift()
+ if(extras.length>3)extras.shift()
  $('hint').hidden=true
 }
 screenCanvas.addEventListener('pointerdown',e=>fire(e.clientX/W,e.clientY/H))
@@ -1198,7 +1270,7 @@ $('audioBtn').onclick=async()=>{
 }
 const ready=(document.fonts?document.fonts.load('48px Sen','森').catch(()=>{}):Promise.resolve()).then(()=>{
  for(let s of ['1','2','3','2027'])typeCloud(s)
- resize();window.addEventListener('resize',resize)
+ resize();window.addEventListener('resize',queueResize)
  base=performance.now();started=true;draw(0);requestAnimationFrame(frame)
 })
 </script>
